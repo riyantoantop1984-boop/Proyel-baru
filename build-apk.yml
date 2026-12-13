@@ -1,0 +1,73 @@
+name: Build APK Analisa Forex
+
+# Taruh file ini di: .github/workflows/build-apk.yml
+# Repo harus berisi di root: app-debug.apk (APK asli) dan index.html (versi baru)
+#
+# Kunci tanda tangan:
+# - Build pertama: kunci dibuat otomatis dan diunggah sebagai artifact "kunci-debug".
+#   Unduh, ekstrak, lalu unggah file debug.jks ke root repo.
+# - Build berikutnya memakai debug.jks itu, jadi APK baru bisa menimpa aplikasi
+#   yang sudah terpasang tanpa menghapusnya dulu.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ambil kode
+        uses: actions/checkout@v4
+
+      - name: Cek file
+        run: |
+          test -f app-debug.apk || { echo "app-debug.apk tidak ada di root repo"; exit 1; }
+          test -f index.html || { echo "index.html tidak ada di root repo"; exit 1; }
+
+      - name: Ganti index.html di dalam APK
+        run: |
+          cp app-debug.apk work.apk
+          mkdir -p pack/assets
+          cp index.html pack/assets/index.html
+          (cd pack && zip -u ../work.apk assets/index.html)
+          # buang tanda tangan lama kalau ada (akan ditandatangani ulang)
+          zip -d work.apk 'META-INF/*.RSA' 'META-INF/*.SF' 'META-INF/*.MF' 'META-INF/*.DSA' 'META-INF/*.EC' || true
+          unzip -l work.apk
+
+      - name: Siapkan kunci
+        run: |
+          if [ -f debug.jks ]; then
+            echo "Memakai debug.jks dari repo"
+            echo "BARU=0" >> "$GITHUB_ENV"
+          else
+            echo "debug.jks tidak ada, membuat kunci baru"
+            keytool -genkeypair -keystore debug.jks -alias key \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass android -keypass android -dname "CN=Analisa Forex"
+            mkdir -p kunci && cp debug.jks kunci/
+            echo "BARU=1" >> "$GITHUB_ENV"
+          fi
+
+      - name: Zipalign dan tanda tangan
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          echo "Pakai build-tools: $BT"
+          "$BT/zipalign" -p -f 4 work.apk aligned.apk
+          "$BT/apksigner" sign --ks debug.jks --ks-pass pass:android --key-pass pass:android \
+            --out app-baru.apk aligned.apk
+          "$BT/apksigner" verify --verbose app-baru.apk
+
+      - name: Unggah APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: analisa-forex-apk
+          path: app-baru.apk
+
+      - name: Unggah kunci (hanya build pertama)
+        if: env.BARU == '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kunci-debug
+          path: kunci/debug.jks
